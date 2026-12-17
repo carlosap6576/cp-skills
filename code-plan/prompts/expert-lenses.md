@@ -6,7 +6,7 @@ across gstack releases even as the skills' procedures evolve. Selection is
 routed against the deterministic `route` subcommand (the baseline); this file
 only supplies the lens content for the shortlisted experts.
 
-Verified against gstack 1.99.1.0 by hand. Lens ids and skill
+Verified against gstack 1.111.7.0 by hand. Lens ids and skill
 names here MUST stay in sync with SIGNALS / LENS_SKILL in
 scripts/code_plan.py (enforced by selftest RoutingTableConsistencyTests).
 
@@ -823,7 +823,7 @@ pipeline to chain (no question when the target is named, no git writes),
 
 ### gstack hand-off contract notes
 
-Verified against gstack 1.99.1.0 by hand; the live snapshot in
+Verified against gstack 1.111.7.0 by hand; the live snapshot in
 `prompts/gstack-contract.md` supersedes any version-specific detail here.
 
 - **Retired means not invokable.** A skill directory under the gstack

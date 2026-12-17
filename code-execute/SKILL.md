@@ -1,6 +1,6 @@
 ---
 name: code-execute
-version: "1.8.1"
+version: "1.8.2"
 description: "Execute an implementation plan .md step by step, fully autonomously (no questions, no pauses, no git). -p/--path names the plan; when omitted, the single plan in <repo-root>/.plan (or the one the pipeline signals mark as waiting) is executed, anything else stops with a failed signal. Implements every step production-clean as a staff-level engineer, leaves all test runs and verification to /code-validation, never edits the plan, and writes a machine-readable signal (.plan/.signals/<plan>.execute.json). --skill=validate chains /code-validation. Use when: execute the plan, run the plan, implement the plan, code-execute."
 argument-hint: 'code-execute [-p .plan/<plan>.md] [--skill=validate|verify|qa-only|cso]'
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Skill

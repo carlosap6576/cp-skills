@@ -1,6 +1,6 @@
 ---
 name: code-validation
-version: "1.11.1"
+version: "1.11.2"
 description: "Validate a completed implementation against its plan .md, fully autonomously (no questions, no pauses, no git writes): audit every plan item, FIX what is wrong, complete what is missing, REFACTOR the executor's code to production grade, run a security and production-readiness gate, prove it green, delete generated test scaffolding, sweep the change zero-comment production-clean (mechanically checked by sweep-scan), then delete the plan. -p/--path names the plan; when omitted, the single plan in <repo-root>/.plan (or the one the pipeline signals mark as waiting) is used, anything else stops with a failed signal. Writes .plan/.signals/<plan>.validate.json. Use when: validate the implementation, audit against the plan, production readiness, code-validation."
 argument-hint: 'code-validation [-p .plan/<plan>.md] [--skill=verify|qa-only|cso]'
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Skill

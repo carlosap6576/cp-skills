@@ -1,6 +1,6 @@
 ---
 name: code-plan
-version: "1.18.1"
+version: "1.18.2"
 description: "Turn a rough request into a precise, step-by-step implementation plan .md, fully autonomously (no questions, no pauses, no git). Rewrites the request into a clean brief, learns the project (verify commands, CLAUDE.md/DESIGN.md, decision records, gstack learnings), applies up to three gstack expert lenses (eng, design, security, qa, devex, product, investigate, docs, perf, ios, data, api, ai, ops, reuse), runs a saturation-driven codebase discovery, and writes junior-followable steps with executable Verify lines for /code-execute and /code-validation. Saves to a git-ignored .plan/ folder (or -p <dir>) and writes .plan/.signals/<plan>.plan.json. Use when: plan this, write an implementation plan, code-plan."
 argument-hint: 'code-plan -d "add a CSV export button" [-p <dir>] [--experts=eng,data] [--effort=max] [--skill=execute]'
 allowed-tools: Bash, Read, Write, Glob, Grep, Agent, Skill
