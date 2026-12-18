@@ -263,31 +263,31 @@ LENS_PRIORITY = ["investigate", "security", "eng", "data", "api", "design",
                  "devex", "ai", "qa", "perf", "reuse", "ops", "docs", "product",
                  "ios"]
 
-# Lens → the gstack skill that reviews the PLAN before it is executed, or None
-# when no plan-tier reviewer fits. gstack 1.98 retired the standalone
-# /plan-eng-review (its methodology is /autoplan's eng phase) and /investigate
-# (a bug fix needs a failing test and a root-cause fix, not a review), so the
-# engineering-shaped lenses share `autoplan`, and `investigate` and `qa` — whose
-# experts act on written code — map to None. Post-implementation experts
-# (/review --data-migration, /cso, /qa, /benchmark, /deslop-shared-libs,
-# /canary …) are named inside the plan's "Experts & Tooling" section by the
-# lens content, not here.
+# Lens → the skill that reviews the PLAN before it is executed, or None when no
+# plan-tier reviewer fits. Engineering-shaped lenses share the focused eng
+# review; `autoplan` takes over when a plan spans review families (see
+# recommend_skill). A bug fix needs a failing test and a root-cause fix, not a
+# review, and the QA experts act on written code, so `investigate` and `qa` map
+# to None. Post-implementation experts are named inside the plan's "Experts &
+# Tooling" section by the lens content, not here. These are the IDEAL reviewers:
+# resolve_reviewer() swaps in an installed one when gstack ships the ideal as
+# opt-in and this machine does not have it.
 LENS_SKILL = {
     "design": "plan-design-review",
-    "eng": "autoplan",
-    "security": "autoplan",
+    "eng": "plan-eng-review",
+    "security": "plan-eng-review",
     "qa": None,
     "devex": "plan-devex-review",
     "product": "plan-ceo-review",
     "investigate": None,
     "docs": "docs-refresh",
-    "ios": "autoplan",
-    "perf": "autoplan",
-    "data": "autoplan",
-    "api": "autoplan",
-    "ai": "autoplan",
-    "ops": "autoplan",
-    "reuse": "autoplan",
+    "ios": "plan-eng-review",
+    "perf": "plan-eng-review",
+    "data": "plan-eng-review",
+    "api": "plan-eng-review",
+    "ai": "plan-eng-review",
+    "ops": "plan-eng-review",
+    "reuse": "plan-eng-review",
 }
 
 SIGNALS = {
@@ -389,25 +389,73 @@ def _match_signal(text: str, signal: str) -> bool:
     return _word_pattern(signal).search(text) is not None
 
 
+COMBINED_REVIEWER = "autoplan"
+
+
 def recommend_skill(lenses: list[str]) -> str | None:
-    """The plan-tier reviewer for a lens set, or None when none fits.
+    """The ideal plan-tier reviewer for a lens set, or None when none fits.
 
     The leading lens decides: a lens with no plan reviewer (`investigate`,
-    `qa`) means the plan goes straight to execution. Otherwise `autoplan`
-    (CEO → Design → DX → Eng) when MAX_LENSES lenses span at least two review
-    families, else the leading lens's own reviewer."""
+    `qa`) means the plan goes straight to execution. Otherwise the combined
+    review (CEO → Design → DX → Eng) when MAX_LENSES lenses span at least two
+    review families, else the leading lens's own reviewer."""
     if not lenses or LENS_SKILL[lenses[0]] is None:
         return None
     families = {LENS_SKILL[lens] for lens in lenses if LENS_SKILL[lens]}
     if len(lenses) == MAX_LENSES and len(families) >= 2:
-        return "autoplan"
+        return COMBINED_REVIEWER
     return LENS_SKILL[lenses[0]]
+
+
+INVOKABLE, OPT_IN = "invokable", "opt-in"
+_ROSTER_SECTIONS = {
+    "## Invokable gstack experts": INVOKABLE,
+    "## Opt-in experts": OPT_IN,
+}
+_ROSTER_ROW = re.compile(r"^\|\s*`?/?([a-z][a-z0-9-]*)`?\s*\|")
+
+
+def load_roster(path: str | None) -> dict[str, str]:
+    """{skill name: INVOKABLE | OPT_IN} from the installer's contract snapshot
+    (prompts/gstack-contract.md). An absent or unreadable snapshot yields {}:
+    routing then keeps the ideal reviewer, as it does with no gstack at all."""
+    if not path:
+        return {}
+    try:
+        text = _read_text(Path(path))
+    except (OSError, UnicodeDecodeError):
+        return {}
+    roster: dict[str, str] = {}
+    state = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            state = next((s for title, s in _ROSTER_SECTIONS.items()
+                          if line.startswith(title)), None)
+            continue
+        row = _ROSTER_ROW.match(line) if state else None
+        if row:
+            roster[row.group(1)] = state
+    return roster
+
+
+def resolve_reviewer(skill: str | None, roster: dict[str, str]) -> tuple[str | None, str | None]:
+    """(reviewer to recommend, better-suited reviewer that is not installed).
+
+    An opt-in reviewer this machine lacks is never recommended as a ready
+    command. The combined review stands in for it, because it runs the design
+    and DX phases from gstack's own checkout whether or not those skills are
+    registered; with that missing too, nothing is recommended."""
+    if skill is None or roster.get(skill) != OPT_IN:
+        return skill, None
+    fallback = COMBINED_REVIEWER if roster.get(COMBINED_REVIEWER) == INVOKABLE else None
+    return fallback, skill
 
 
 # Signals in the ENHANCED brief that the request is not yet plannable as
 # written — the enhancement prompt emits these only for genuine ambiguity or
-# contradiction. When present, the router surfaces a pre-planning skill so the
-# user can resolve the gap first (advisory, never blocking).
+# contradiction. When present, the router sets `clarify` and surfaces a
+# pre-planning skill, when one is installed, so the user can resolve the gap
+# first (advisory, never blocking).
 _CLARIFY_MARKERS = ("**open questions:**", "\nnote:")
 PRE_SKILL_CLARIFY = "spec"
 
@@ -417,19 +465,34 @@ def needs_clarification(text: str) -> bool:
     return any(marker in low for marker in _CLARIFY_MARKERS)
 
 
-def route_lenses(text: str) -> dict:
+def _route_payload(lenses: list[str], scores: dict, matched: dict, text: str,
+                   roster: dict[str, str]) -> dict:
+    reviewer, better = resolve_reviewer(recommend_skill(lenses), roster)
+    clarify = needs_clarification(text)
+    pre_skill = PRE_SKILL_CLARIFY if clarify else None
+    pre_opt_in = pre_skill if roster.get(PRE_SKILL_CLARIFY) == OPT_IN else None
+    return {"lenses": lenses, "scores": scores, "recommended_skill": reviewer,
+            "opt_in_skill": better, "matched": matched, "clarify": clarify,
+            "pre_skill": None if pre_opt_in else pre_skill,
+            "opt_in_pre_skill": pre_opt_in}
+
+
+def route_lenses(text: str, roster: dict[str, str] | None = None) -> dict:
     """Compute the deterministic lens set + recommended follow-up skill for
     `text`. Returns:
         {
           "lenses": [lens, ...],            # <= MAX_LENSES, priority-ordered
           "scores": {lens: int, ...},       # distinct matched signal count
-          "recommended_skill": str | None,  # recommend_skill(lenses):
-                                            #   the plan-tier reviewer, or
-                                            #   None when none fits
+          "recommended_skill": str | None,  # the plan-tier reviewer to name:
+                                            #   the ideal one, or its installed
+                                            #   stand-in, or None
+          "opt_in_skill": str | None,       # the ideal reviewer when gstack
+                                            #   ships it but it is not installed
           "matched": {lens: [signal, ...]}, # the distinct matched signals
           "clarify": bool,                  # brief carries Open questions /
                                             #   a NOTE: — not plannable as is
-          "pre_skill": str | None,          # "spec" when clarify, else None
+          "pre_skill": str | None,          # pre-planning skill when clarify
+          "opt_in_pre_skill": str | None,   # the same, when not installed
         }
     No candidates → {"lenses": [], "recommended_skill": None} (generalist is
     a valid outcome, never an error).
@@ -449,11 +512,7 @@ def route_lenses(text: str) -> dict:
     )
     selected = candidates[:MAX_LENSES]
 
-    clarify = needs_clarification(text)
-    return {"lenses": selected, "scores": scores,
-            "recommended_skill": recommend_skill(selected), "matched": matched,
-            "clarify": clarify,
-            "pre_skill": PRE_SKILL_CLARIFY if clarify else None}
+    return _route_payload(selected, scores, matched, text, roster or {})
 
 
 def cmd_route(args: argparse.Namespace) -> int:
@@ -483,16 +542,9 @@ def cmd_route(args: argparse.Namespace) -> int:
                     f"'{unknown[0]}' — valid: {valid_list}"
                 )
                 return 2
-        lenses = forced
-        clarify = needs_clarification(text)
-        scores: dict[str, int] = {}
-        matched: dict[str, list[str]] = {}
-        payload = {"lenses": lenses, "scores": scores,
-                   "recommended_skill": recommend_skill(lenses),
-                   "matched": matched, "clarify": clarify,
-                   "pre_skill": PRE_SKILL_CLARIFY if clarify else None}
+        payload = _route_payload(forced, {}, {}, text, load_roster(args.roster))
     else:
-        payload = route_lenses(text)
+        payload = route_lenses(text, load_roster(args.roster))
 
     if args.json:
         sys.stdout.write(json.dumps(payload, indent=2) + "\n")
@@ -502,6 +554,8 @@ def cmd_route(args: argparse.Namespace) -> int:
         skill_str = skill if skill else "none"
         sys.stdout.write(f"lenses: {lenses_str}\n")
         sys.stdout.write(f"skill: {skill_str}\n")
+        if payload.get("opt_in_skill"):
+            sys.stdout.write(f"opt-in: {payload['opt_in_skill']}\n")
         if payload.get("pre_skill"):
             sys.stdout.write(f"pre-skill: {payload['pre_skill']}\n")
     sys.stdout.flush()
@@ -1002,8 +1056,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--experts", default=None,
                     help="force lens set verbatim (comma list, or 'none'); "
                          "valid ids validated against the routing table")
+    sp.add_argument("--roster", default=None,
+                    help="gstack contract snapshot that says which reviewers are "
+                         "installed (default: {skill_dir}/prompts/gstack-contract.md)")
     sp.add_argument("--json", action="store_true", dest="json",
-                    help="emit a JSON object (lenses, scores, recommended_skill, matched)")
+                    help="emit a JSON object (lenses, scores, recommended_skill, "
+                         "opt_in_skill, matched, clarify, pre_skill)")
     sp.set_defaults(func=cmd_route)
 
     # knowledge
@@ -1070,7 +1128,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _apply_skill_dir_defaults(args: argparse.Namespace) -> None:
-    """Fill in --prompt / --template defaults from the resolved skill dir."""
+    """Fill in --prompt / --template / --roster defaults from the resolved skill dir."""
     if args.skill_dir:
         skill_dir = Path(args.skill_dir).resolve()
     else:
@@ -1079,6 +1137,8 @@ def _apply_skill_dir_defaults(args: argparse.Namespace) -> None:
         args.prompt = str(skill_dir / "prompts" / "enhance-instructions.md")
     if args.command == "render" and not args.template:
         args.template = str(skill_dir / "prompts" / "create-plan.md")
+    if args.command == "route" and args.roster is None:
+        args.roster = str(skill_dir / "prompts" / "gstack-contract.md")
 
 
 def main(argv: list[str] | None = None) -> int:

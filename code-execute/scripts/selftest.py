@@ -18,6 +18,7 @@ Covers:
 
 from __future__ import annotations
 
+import re
 import os
 import sys
 import tempfile
@@ -529,7 +530,8 @@ class DocsContractTests(unittest.TestCase):
             encoding="utf-8")
         for specialist in ("testing", "maintainability", "security",
                            "performance", "data-migration", "api-contract",
-                           "red-team", "--all-specialists"):
+                           "design", "state-machines", "simplification",
+                           "cross-cutting", "--army", "--all-specialists"):
             self.assertIn(specialist, text, f"missing specialist: {specialist}")
 
     def test_experts_file_covers_the_shared_code_tier(self):
@@ -539,6 +541,66 @@ class DocsContractTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("`/deslop-shared-libs`", text)
         self.assertIn("[ADVISORY]", text)
+
+    CHAIN_SAFE = ("qa-only", "build-check", "deslop-shared-libs", "test-audit",
+                  "health", "complexity-killer", "ci-audit")
+
+    def _doc(self, *parts):
+        return self.SKILL_DIR.joinpath(*parts).read_text(encoding="utf-8")
+
+    def _prompt_docs(self):
+        docs = [self.SKILL_DIR / "SKILL.md"]
+        docs += sorted((self.SKILL_DIR / "agents").glob("*.yaml"))
+        docs += [p for p in sorted((self.SKILL_DIR / "prompts").glob("*.md"))
+                 if p.name != "gstack-contract.md"]
+        return docs
+
+    def test_no_document_tells_the_agent_to_delete_recursively(self):
+        """gstack's always-on destructive-command check asks a person before a
+        recursive delete, which stalls an unattended run."""
+        for doc in self._prompt_docs():
+            self.assertNotRegex(doc.read_text(encoding="utf-8"),
+                                r"(?<!git )\brm\s+-[a-zA-Z]*[rR]", doc.name)
+
+    def test_cleanup_deletes_named_files_then_the_empty_folder(self):
+        text = self._doc("SKILL.md")
+        self.assertIn('rm -f "${TMP:?}/', text)
+        self.assertIn('rmdir "$TMP"', text)
+
+    def test_retired_and_harness_owned_names_are_never_routed_to(self):
+        for doc in self._prompt_docs():
+            hits = re.findall(r"`/(?:cso|verify|ship|investigate|connect-chrome)\b",
+                              doc.read_text(encoding="utf-8"))
+            self.assertEqual(hits, [], doc.name)
+
+    def test_chain_safe_tier_is_the_same_in_skill_and_experts_file(self):
+        skill = self._doc("SKILL.md")
+        tier = skill[skill.index("**Chain-safe**"):skill.index("**Explicit-only**")]
+        row = next(line for line in self._doc("prompts", "gstack-experts.md").splitlines()
+                   if line.startswith("| Chain-safe |"))
+        for name in self.CHAIN_SAFE:
+            self.assertIn(f"`{name}`", tier)
+            self.assertIn(f"`/{name}`", row)
+        for name in ("qa", "gstack-ship", "document-release", "land-and-deploy"):
+            self.assertNotIn(f"`{name}`", tier)
+            self.assertNotIn(f"`/{name}`", row)
+
+    def test_git_writer_scan_is_checked_before_the_chain_safe_tier(self):
+        skill = self._doc("SKILL.md")
+        self.assertLess(skill.index("**Git writer wins**"), skill.index("**Chain-safe**"))
+
+    def test_chained_experts_start_spawned_and_are_never_installed(self):
+        for text in (self._doc("SKILL.md"), self._doc("prompts", "gstack-experts.md")):
+            self.assertIn("GSTACK_SESSION_KIND=spawned", text)
+            self.assertIn("SESSION_KIND: spawned", text)
+        self.assertIn("not installed: /<skill>", self._doc("SKILL.md"))
+        self.assertIn("Never run that", self._doc("prompts", "gstack-experts.md"))
+
+    def test_guardrail_denials_stay_final(self):
+        for text in (self._doc("SKILL.md"), self._doc("prompts", "gstack-experts.md")):
+            flat = " ".join(text.split()).lower()
+            self.assertIn("never rephrase the command", flat)
+            self.assertIn("/freeze", flat)
 
     def test_versions_in_lockstep(self):
         import json

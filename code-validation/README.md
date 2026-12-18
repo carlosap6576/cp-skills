@@ -68,6 +68,11 @@ one the pipeline signals show as executed and not yet validated. When it cannot
 proceed it stops with a one-line reason and a `failed` pipeline signal
 instead of waiting for input.
 
+It also never needs a destructive command. gstack registers a check that asks
+before recursive deletes, resets and similar commands in every Claude Code
+session, so the skill deletes files by name and then the empty folder. When a
+guardrail denies something, that is reported and left alone.
+
 ## `sweep-scan`
 
 ```bash

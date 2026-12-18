@@ -217,7 +217,7 @@ else
   warn "✗ git not found — EXEC_ROOT falls back to the plan's own directory; install git for full repo-root behavior"
 fi
 
-# -- optional: gstack (powers --skill chaining into /review, /qa, /cso, /ship)
+# -- optional: gstack (powers --skill chaining into gstack experts)
 GSTACK_VER=""
 for vf in "$HOME/.claude/skills/gstack/VERSION" "$HOME/.gstack/VERSION"; do
   if [ -f "$vf" ]; then
@@ -226,7 +226,7 @@ for vf in "$HOME/.claude/skills/gstack/VERSION" "$HOME/.gstack/VERSION"; do
   fi
 done
 if [ -n "$GSTACK_VER" ]; then
-  ok "✓ gstack $GSTACK_VER installed — --skill chaining (/review /qa /cso /ship) available"
+  ok "✓ gstack $GSTACK_VER installed — --skill chaining into gstack experts available"
   # pin cross-check: the highest gstack version this skill's docs were verified
   # against; a drifted install can silently invalidate the hand-off contract
   # `|| true` is load-bearing: with pipefail, a docs set with no version
@@ -243,7 +243,7 @@ if [ -n "$GSTACK_VER" ]; then
     fi
   fi
 else
-  warn "◦ gstack not installed (optional) — the skill runs fine, but --skill chaining into /review, /qa, /cso, /ship will be unavailable until gstack is installed"
+  warn "◦ gstack not installed (optional) — the skill runs fine, but --skill chaining into gstack experts will be unavailable until gstack is installed"
 fi
 
 # -- self integrity: the skill's own test suite as a health probe

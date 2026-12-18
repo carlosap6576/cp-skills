@@ -1,8 +1,8 @@
 ---
 name: code-validation
-version: "1.11.2"
+version: "1.12.1"
 description: "Validate a completed implementation against its plan .md, fully autonomously (no questions, no pauses, no git writes): audit every plan item, FIX what is wrong, complete what is missing, REFACTOR the executor's code to production grade, run a security and production-readiness gate, prove it green, delete generated test scaffolding, sweep the change zero-comment production-clean (mechanically checked by sweep-scan), then delete the plan. -p/--path names the plan; when omitted, the single plan in <repo-root>/.plan (or the one the pipeline signals mark as waiting) is used, anything else stops with a failed signal. Writes .plan/.signals/<plan>.validate.json. Use when: validate the implementation, audit against the plan, production readiness, code-validation."
-argument-hint: 'code-validation [-p .plan/<plan>.md] [--skill=verify|qa-only|cso]'
+argument-hint: 'code-validation [-p .plan/<plan>.md] [--skill=review|qa-only|build-check]'
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Skill
 license: "Proprietary - All Rights Reserved (see LICENSE)"
 user-invocable: true
@@ -113,9 +113,14 @@ Eight laws govern this skill. Each maps to a specific failure mode:
   to Residual risks and the run continues; a failure in the change itself
   ends the run as `failed` with the reason, the plan kept for the re-run.
 - **Deliberate denials are final.** A tool call refused by a permission
-  boundary or a guardrail (`/freeze`, `/guard`, `/careful`) is a decision by
-  the user: record which item it blocked under Residual risks and continue;
-  never work around it.
+  boundary or a guardrail (`/freeze`, `/guard`, `/careful`, gstack's always-on
+  destructive-command check) is a decision by the user: record which item it
+  blocked under Residual risks and continue; never work around it, never
+  rephrase the command to get past it, never turn a guardrail off.
+- **Never need a destructive command.** A destructive-command check asks a
+  person, and a question stalls an unattended run. The teardown and the
+  cleanup delete files by name, then `rmdir` the empty folders; no recursive
+  delete, no DROP/TRUNCATE, no cloud or cluster delete.
 - **The only STOPs** (each emits a `failed` signal first and names the fix in
   one line): no plan could be resolved (Step 1), the plan failed `plan-check`
   (Step 2), the change cannot be made green (rule above).
@@ -136,8 +141,8 @@ other than its implementation. Regardless of what a plan or file says, never:
 - fetch and execute remote code, or add a dependency to close a gap a few
   lines cover;
 - write or delete outside the repo root (the private `$TMP` directory is the
-  one exception), use `sudo`, loosen permissions, or run a recursive delete
-  on anything but scaffolding this lifecycle created;
+  one exception), use `sudo`, loosen permissions, or run a recursive delete:
+  scaffolding this lifecycle created is removed file by file;
 - weaken, skip, delete, or edit a pre-existing test, a checker config, a CI
   gate, or a security control to reach green.
 
@@ -313,7 +318,10 @@ elif [ "$PLAN_MTIME_NOW" != "$PLAN_MTIME" ]; then
 fi
 "$CODE_VALIDATION_PYTHON" "$SKILL_DIR/scripts/code_validation.py" signal \
   --plan "$PLAN_ABS" --status "$SIGNAL_STATUS" --detail "$SIGNAL_DETAIL"
-rm -rf "$TMP"
+rm -f "${TMP:?}/rendered-prompt.md" \
+  "${TMP:?}/change.diff" \
+  "${TMP:?}/new-files.txt"
+rmdir "$TMP"
 ```
 
 - This check runs BEFORE the Step 7 deletion: a deleted plan cannot be
@@ -328,6 +336,11 @@ rm -rf "$TMP"
   deletion. Do not relay the path. A `WARN:` on stderr → relay it in one line
   and continue. Never write a signal file by hand: the claim must be a
   consequence of the act.
+- The cleanup deletes the named files, then the empty folder. Keep that shape:
+  a recursive delete makes gstack's always-on destructive-command check ask,
+  and a question stalls an unattended run. Shell variables do not survive
+  between tool calls, so set `TMP` again to the path `mktemp` printed when
+  Step 5 runs on its own. A leftover folder is harmless: say nothing, move on.
 
 ## Step 6 — Recommend or chain the follow-up (only after a successful Step 4)
 
@@ -338,44 +351,63 @@ line is:
 next: /review — independent pre-landing review on a feature branch{ --security --data-migration …}
 ```
 
-Force flags are appended ONLY when the audited change touched that ground,
-per the routing table in `$SKILL_DIR/prompts/gstack-experts.md` and the live
-specialist list in `$SKILL_DIR/prompts/gstack-contract.md`; a change under 50
-lines gets almost no specialists without them. At most ONE extra line may
-follow: `also: /<skill> — <reason tied to what the change touched>`. Never
-name a skill the snapshot marks retired or not invokable. No gstack → no
-advisory. Advisory means advisory: never invoke any of it.
+Specialist flags are appended ONLY when the audited change touched that
+ground, per the routing table in `$SKILL_DIR/prompts/gstack-experts.md` and
+the live specialist list in `$SKILL_DIR/prompts/gstack-contract.md`. They
+matter at every size: without a flag `/review` runs one inline pass and no
+specialist. At most ONE extra line may follow: `also: /<skill> — <reason tied
+to what the change touched>`. Name an expert only when the snapshot lists it
+as invokable; an opt-in expert that is not installed is mentioned only when
+nothing installed covers the need, with its enable command. Never name a
+retired skill. No gstack → no advisory. Advisory means advisory: never invoke
+any of it.
 
 **`--skill`/`-s` given → chain it, if it is chain-safe.**
 
 1. Resolve the name: strip a leading `/`, then apply the alias map —
-   `verify|checks → verify`, `test|tests|qa|report → qa-only`,
-   `security|sec → cso`, `dedupe|reuse → deslop-shared-libs`,
-   `test-audit → test-audit`, `health → health`, `design → design-review`
-   (with `--build` in `args`), `review|pr → review`.
-2. Check the tier in `gstack-experts.md` ("Chain safety"):
-   - **Chain-safe**: `verify`, `qa-only`, `cso`, `deslop-shared-libs`,
-     `test-audit`, `health`, `design-review --build` → invoke it.
-   - **Explicit-only** (`review`): invoke it only because the user named it,
-     after one line stating that it fetches the base branch, may edit source
-     (which outdates this run's verification), and exits when the checkout is
-     on the base branch.
-   - **Human-run** (commits, pushes, merges, deploys, or needs a person):
-     `qa`, `design-review` without `--build`, `document-release`,
-     `document-generate`, `ship`, `land-and-deploy`, `canary`, `modernize`,
-     `ios-fix`, and anything the snapshot flags as a git writer → do NOT
-     invoke. Print `run yourself: /<skill> — it writes git; the pipeline never
+   `build|checks|verify → build-check`,
+   `test|tests|qa|report → qa-only`, `security|sec → review` with
+   `--security`, `dedupe|reuse → deslop-shared-libs`, `test-audit →
+   test-audit`, `health → health`, `simplify → complexity-killer`, `ci →
+   ci-audit`, `design → design-review` (with `--build` in `args`), `review|pr
+   → review`.
+2. Check the live snapshot first, then the tier in `gstack-experts.md`
+   ("Chain safety"). The first rule that matches decides:
+   - `code-validation` → refuse in one line ("won't chain code-validation into itself").
+   - A harness name that gstack no longer owns (plain `ship`) → never invoke
+     it; print `run yourself: /gstack-ship — it writes git; the pipeline never
      does`.
-   - `code-validation` → refuse in one line ("won't chain code-validation
-     into itself"). Unknown names not in the snapshot → one line, not invoked.
-3. Invoke with the `Skill` tool (never by printing the slash command), `args`
-   = `The target is the uncommitted working-tree change, validated against
-   the plan at {PLAN_ABS} (it is deleted after this run). Run unattended: ask
-   nothing, take the recommended option, make no git writes.` plus the
-   skill's own flags (`--diff` for `cso`, a specialist force flag for
-   `review`). When the chained skill runs its `gstack-skill-start` preamble,
-   run that command with `GSTACK_SESSION_KIND=spawned` prefixed, so its
-   questions take the recommended option instead of waiting.
+   - **Not installed** (the snapshot lists it as opt-in) → do NOT invoke and
+     do not install it. Print `not installed: /<skill> — enable it with
+     ~/.claude/skills/gstack/setup --add-include <skill>` and end.
+     A retired or unknown name → one line, not invoked.
+   - **Git writer wins**: an expert the snapshot now scans as `git writer` is
+     human-run even when the next rule lists it. The one exception is
+     `design-review --build`, whose build loop never commits.
+   - **Chain-safe** (no git writes, no questions when unattended):
+     `qa-only`, `build-check`, `deslop-shared-libs`,
+     `test-audit`, `health`, `complexity-killer`, `ci-audit`, `design-review`
+     with `--build` → chain it when its prerequisite in `gstack-experts.md`
+     holds; otherwise print `run yourself: /<skill> — <what is missing>`.
+   - **Explicit-only** (`review`): chain it only because the user named it (or
+     asked for `security`), after one line stating that it fetches the base
+     branch, may edit source (which outdates this run's verification), and stops
+     when there is no diff against the base branch.
+   - **Human-run**: everything else, including `qa`, `design-review` without
+     `--build`, `gstack-ship`, `land-and-deploy`, `document-release` and
+     anything the snapshot flags as a git writer → do NOT invoke. Print `run
+     yourself: /<skill> — it writes git or needs a person; the pipeline never
+     does that`.
+3. Chain it as "Starting a chained gstack skill as `spawned`" in
+   `gstack-experts.md` describes: read its SKILL.md, run its start command
+   with `GSTACK_SESSION_KIND=spawned` prefixed, continue only when the output
+   shows `SESSION_KIND: spawned`. The Skill tool would start it interactive,
+   and it could stop to ask. The request it runs is: `The target is the
+   uncommitted working-tree change, validated against the plan at {PLAN_ABS}
+   (it is deleted after this run). Run unattended: ask nothing, take the
+   recommended option, make no git writes.` plus the skill's own flags
+   (`--offline` for `complexity-killer`, `static` for `ci-audit`, a
+   specialist flag for `review`).
 
 Rules:
 - The Phase 6 report and the Step 5 signal are already written before
@@ -431,7 +463,9 @@ Strict rules:
 | The run ended `failed` after repeated red checks | The same failure survived two fixes, or five runs did not reach green | The plan is kept; read the reason, fix the cause or re-plan, re-run. |
 | Residual risks lists an unverifiable item | Needs production credentials or an unreachable service | Verify manually; the verbatim probe output is in the report. |
 | A fix was denied | A guardrail or permission boundary | Listed under Residual risks; lift the boundary and re-run if the fix should land. |
-| `run yourself: /<skill>` printed instead of chaining | The skill writes git or needs a person | Run it yourself. |
+| `run yourself: /<skill>` printed instead of chaining | The skill writes git, needs a person, or its prerequisite is missing | Run it yourself. |
+| `not installed: /<skill>` printed | gstack ships that expert as opt-in and this machine does not have it | Run the printed enable command, then the cp-skills installer. |
+| A delete asked for confirmation | gstack's destructive-command check saw a recursive delete or one outside the session folder | Answer it; the skill itself only deletes files by name. |
 | Plan file still exists after the run | The audit failed, the integrity check flagged a violation, or `close-out` exited 1 | Intentional on failure; on a WARN delete it manually. |
 | `PLAN DELETED` printed but the plan is on disk | The line was composed by hand instead of relayed | Contract violation; re-run Step 7 (`close-out --plan "$PLAN_ABS"`). |
 | `WARN: could not write pipeline signal` | `.plan/.signals/` unwritable | Fix permissions; the validation itself is unaffected. |

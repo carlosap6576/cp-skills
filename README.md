@@ -36,20 +36,25 @@ The same run keeps gstack current and the `code-*` skills in step with it:
 gstack is cloned if missing, an existing git checkout is fast-forwarded to
 `origin/main` and its `./setup` rerun, and the hand-off contract is then
 re-verified against what is actually installed. The verified facts land in
-each `code-*` skill's `prompts/gstack-contract.md` (every installed gstack
-expert with its description, `/review`'s specialists, force flags and
-thresholds, `/autoplan`'s phase order, plan-review scope gates), the skills'
-"verified against gstack X" pins are bumped, and their patch version is bumped
-when the snapshot changed. The skills treat that snapshot as the live roster
-and pick the best-suited installed expert, so new gstack experts are usable as
-soon as the installer has run. The snapshot lists only skills that are
-actually invokable (gstack keeps retired skills out of the skills root even
-though their folders remain), scans each one for git write commands, and the
-doctor warns when an expert the pipeline chains unattended stops being safe
-to chain. `--no-gstack` skips all of it, `--no-sync` upgrades gstack but
-leaves the snapshot alone, and `--no-upgrade` re-syncs against the gstack
-already installed without fetching or running its `./setup` (gstack is
-third-party code; use this to pin it).
+each `code-*` skill's `prompts/gstack-contract.md`, and its patch version is
+bumped when the snapshot changed. gstack installs a small core by default and
+keeps most experts opt-in, so the snapshot sorts every expert into three
+states: invokable here, opt-in (with the pack that carries it and the command
+that adds it), and retired or renamed. It also records each expert's scan for
+git write commands, the guardrails active on this machine, `/review`'s
+specialists and opt-in rules, `/autoplan`'s phase order, and the plan-review
+scope gates. The skills treat it as the live roster: a new expert is usable as
+soon as the installer has run, and an expert that is not installed is never
+printed as a ready command.
+
+The rosters written by hand carry the gstack version they were last checked
+against. The installer never rewrites that pin: after an upgrade it warns that
+the roster needs a review. It also warns when a roster names a retired skill,
+misses a new one, or chains an expert that started writing git. `--no-gstack`
+skips all of it, `--no-sync` upgrades gstack but leaves the snapshot alone,
+and `--no-upgrade` re-syncs against the gstack already installed without
+fetching or running its `./setup` (gstack is third-party code; use this to pin
+it).
 
 The doctor also checks each skill's contract (frontmatter name, description
 length, every prompt and script `SKILL.md` points at) and the optional tools

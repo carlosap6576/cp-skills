@@ -29,18 +29,21 @@
 #   ./install.sh --dir DIR --uninstall  # remove from DIR/<skill> only
 #
 # gstack: the code-* skills borrow rubrics from gstack's experts and recommend
-# or chain them (/autoplan, /verify, /qa-only, /cso, /review …). Every run
+# or chain them (/autoplan, /plan-eng-review, /review, /qa-only …). Every run
 # installs gstack if missing, fast-forwards an existing git checkout to
 # origin/main and reruns its ./setup (third-party code: pass --no-upgrade to
 # pin what is installed), then re-verifies the hand-off contract against what
-# is actually INVOKABLE — a skill directory is not enough; gstack's registry
-# keeps retired skills out of every skills root — plus each expert's
-# chain-safety scan (does it write git?), /review's specialist roster, force
-# flags and thresholds, autoplan's phase order, the plan-review scope gates,
-# and every gstack skill the hand-written rosters name. The verified facts are written to each code-* skill's
-# prompts/gstack-contract.md, its "verified against gstack X" pins are bumped,
-# and its patch version is bumped when the snapshot changed. --doctor reports
-# the drift without touching anything.
+# is actually INVOKABLE. A skill directory is not enough: gstack installs a
+# small core by default, keeps the other experts opt-in, and keeps retired
+# ones out of every skills root. The sync also records each expert's
+# chain-safety scan (does it write git?), the guardrails active on this
+# machine, /review's specialists and opt-in rules, autoplan's phase order and
+# the plan-review scope gates, and checks every gstack skill the hand-written
+# rosters name. The facts are written to each code-* skill's
+# prompts/gstack-contract.md, and its patch version is bumped when the
+# snapshot changed. The "verified against gstack X" pins in the hand-written
+# rosters are never rewritten: a stale one is reported until a person reviews
+# the roster. --doctor reports the drift without touching anything.
 #
 # Env: CP_SKILLS_ROOTS="dir1:dir2" replaces the built-in candidate roots.
 #      GSTACK_DIR overrides the gstack checkout location (same as --gstack-dir).
@@ -398,17 +401,16 @@ else
 fi
 opt_tool bun    "gstack can be installed and upgraded"                       "gstack cannot be installed or upgraded by this installer (https://bun.sh)"
 opt_tool codex  "gstack reviews get a cross-model outside voice"             "gstack reviews fall back to a same-family reviewer"
-opt_tool docker "/cso can run its scanners (gitleaks, osv, semgrep, trivy)"  "/cso degrades to a static audit"
-opt_tool gh     "human-run landing skills (/ship, /land-and-deploy) work"    "only the human-run landing skills are affected; the code-* skills never call it"
+opt_tool gh     "human-run landing skills (/gstack-ship, /land-and-deploy) work" "only the human-run landing skills are affected; the code-* skills never call it"
 
-# optional: gstack (powers --skill chaining into /review, /qa, /cso, /ship).
+# optional: gstack (powers --skill chaining into gstack experts).
 # Presence only here — install/upgrade and the contract re-sync are phases 2b/2c.
 if [ -f "$GSTACK_DIR/VERSION" ]; then
   ok "✓ gstack $(head -n 1 "$GSTACK_DIR/VERSION" | tr -d '[:space:]') present at $GSTACK_DIR"
 elif [ "$DO_GSTACK" = "1" ]; then
   note "◦ gstack not installed — phase 2b will install it (or skip with --no-gstack)"
 else
-  warn "◦ gstack not installed (optional) — skills run fine, but --skill chaining into /review, /qa, /cso, /ship is unavailable until gstack is installed"
+  warn "◦ gstack not installed (optional) — skills run fine, but --skill chaining into gstack experts is unavailable until gstack is installed"
 fi
 
 # self integrity: each skill's own test suite as a health probe
@@ -539,10 +541,19 @@ for skill in "${SKILLS[@]}"; do
   case "$skill" in code-*) CONTRACT_SKILLS+=("$skill") ;; esac
 done
 
-gs_frontmatter_desc() {  # $1 = SKILL.md; prints the frontmatter description, one line, trimmed
-  awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} NR>1' "$1" 2>/dev/null \
-    | sed -n 's/^description:[[:space:]]*"\{0,1\}\(.*\)$/\1/p' | head -n 1 \
-    | sed 's/"[[:space:]]*$//; s/[[:space:]]*$//' | cut -c1-180
+gs_frontmatter_desc() {  # $1 = SKILL.md; prints the frontmatter description on one line (block scalars joined), trimmed
+  awk '
+    NR==1 && $0!="---" { exit }
+    NR>1 && $0=="---" { exit }
+    block && /^[^[:space:]]/ { exit }
+    block { sub(/^[[:space:]]+/, ""); if ($0 != "") out = out (out == "" ? "" : " ") $0; next }
+    /^description:/ {
+      sub(/^description:[[:space:]]*/, "")
+      if ($0 ~ /^[|>][+-]?[[:space:]]*$/) { block=1; next }
+      out = $0; exit
+    }
+    END { print out }
+  ' "$1" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*$//; s/[[:space:]]*$//; s/|/\\|/g' | cut -c1-180
 }
 
 gs_skill_names_in() {  # $1.. = files; prints the /skill names our roster tables and headings recommend
@@ -558,33 +569,81 @@ installed_anywhere() {  # $1 = skill name; true if any candidate skills root has
 GSTACK_SKILLS_ROOT="$(dirname "$GSTACK_DIR")"
 # Experts the code-* skills chain without a human (see "Chain safety" in the
 # gstack-experts.md rosters). The doctor re-scans them after every upgrade.
-CHAIN_SAFE_SKILLS="verify qa-only cso deslop-shared-libs test-audit health"
-GS_NON_SKILL_DIRS="node_modules test docs scripts lib bin hosts patches licenses contrib supabase extension agents agents-digest model-overlays browser-skills gstack claude claude-code codex openclaw design crew capy qm modules changelog.d"
+CHAIN_SAFE_SKILLS="build-check qa-only deslop-shared-libs test-audit health complexity-killer ci-audit"
+GS_NON_SKILL_DIRS="node_modules test docs scripts lib bin hosts packs plugins references patches licenses contrib supabase extension agents agents-digest model-overlays browser-skills gstack claude openclaw design crew capy qm modules changelog.d"
+# Guardrail skills quote destructive commands as examples, so the git scan
+# cannot classify them.
+GS_GUARDRAIL_SKILLS="careful,freeze,guard,unfreeze"
 
 gs_registry_list() {  # $1 = variable name in gstack's install registry; prints its space-separated value
-  sed -n "s/^$1=\"\([a-z0-9 -]*\)\"[[:space:]]*$/\1/p" "$GSTACK_DIR/bin/gstack-install-registry.sh" 2>/dev/null | head -n 1
+  sed -n "s/^$1=\"\([a-z0-9: -]*\)\"[[:space:]]*$/\1/p" "$GSTACK_DIR/bin/gstack-install-registry.sh" 2>/dev/null | head -n 1
 }
 
-gs_skill_dirs() {  # prints every gstack skill directory name (has a SKILL.md, is not tooling)
+gs_in_registry() {  # $1 = skill name, $2 = registry variable; true when listed
+  in_list "$1" "$(gs_registry_list "$2" | tr ' ' ',')"
+}
+
+gs_packs() {  # prints one "skill pack" line per skill in gstack's pack manifest
+  awk '
+    /^[[:space:]]*"packs"[[:space:]]*:/ { on=1; next }
+    on && /^    "[a-z-]+"[[:space:]]*:[[:space:]]*\{/ { split($0, q, "\""); pack=q[2]; next }
+    on && /"skills"[[:space:]]*:[[:space:]]*\[/ { list=1; next }
+    list && /\]/ { list=0; next }
+    list && /"/ { split($0, q, "\""); print q[2], pack }
+  ' "$GSTACK_DIR/packs/skill-packs.json" 2>/dev/null
+}
+
+gs_pack_of() {  # $1 = gstack skill name; prints the opt-in pack that carries it, or nothing
+  gs_packs | awk -v s="$1" '$1==s { print $2; exit }'
+}
+
+gs_skill_dirs() {  # prints every gstack skill directory name (has a SKILL.md, is not tooling or an alias)
   local d name
   for d in "$GSTACK_DIR"/*/; do
     d="${d%/}"; name="$(basename "$d")"
+    [ -L "$d" ] && continue
     [ -f "$d/SKILL.md" ] || continue
     in_list "$name" "$(printf '%s' "$GS_NON_SKILL_DIRS" | tr ' ' ',')" && continue
     printf '%s\n' "$name"
   done
 }
 
-gs_invokable() {  # $1 = gstack skill name; true when a harness can actually invoke it
+gs_call_name() {  # $1 = gstack skill dir name; prints the name it is invoked by on this machine, or fails
   # gstack's setup registers each skill as <skills-root>/<name>/SKILL.md and
-  # keeps retired / crew-only / user-disabled skills out. A directory inside
-  # the gstack checkout is NOT proof. When nothing at all is registered next
-  # to the checkout (a vendored or relocated copy), fall back to the registry.
-  if [ -f "$GSTACK_SKILLS_ROOT/review/SKILL.md" ] || [ -f "$GSTACK_SKILLS_ROOT/qa/SKILL.md" ]; then
-    [ -f "$GSTACK_SKILLS_ROOT/$1/SKILL.md" ]
-  else
-    ! in_list "$1" "$(printf '%s' "$(gs_registry_list GSTACK_RETIRED_SKILLS) $(gs_registry_list GSTACK_CREW_SKILLS)" | tr ' ' ',')"
+  # keeps retired, crew-only, user-disabled and un-selected opt-in skills out.
+  # A directory inside the gstack checkout is NOT proof. Some names belong to
+  # the harness (plain /ship), so gstack registers those as gstack-<name>.
+  gs_in_registry "$1" GSTACK_RETIRED_SKILLS && return 1
+  if [ -f "$GSTACK_SKILLS_ROOT/review/SKILL.md" ] || [ -f "$GSTACK_SKILLS_ROOT/qa/SKILL.md" ] \
+     || [ -f "$GSTACK_SKILLS_ROOT/gstack-review/SKILL.md" ]; then
+    if ! gs_in_registry "$1" GSTACK_PREFIXED_SKILLS && [ -f "$GSTACK_SKILLS_ROOT/$1/SKILL.md" ]; then
+      printf '%s' "$1"; return 0
+    fi
+    [ -f "$GSTACK_SKILLS_ROOT/gstack-$1/SKILL.md" ] && { printf 'gstack-%s' "$1"; return 0; }
+    return 1
   fi
+  # Nothing registered next to the checkout (a vendored or relocated copy):
+  # assume gstack's default install, the core pack.
+  [ "$(gs_pack_of "$1")" = "core" ] || return 1
+  if gs_in_registry "$1" GSTACK_PREFIXED_SKILLS; then printf 'gstack-%s' "$1"; else printf '%s' "$1"; fi
+}
+
+gs_invokable() {  # $1 = gstack skill dir name; true when a harness can actually invoke it
+  gs_call_name "$1" >/dev/null
+}
+
+gs_dir_for() {  # $1 = an invocation name from a roster; prints the gstack dir it maps to, or fails
+  if [ -f "$GSTACK_DIR/$1/SKILL.md" ] && ! gs_in_registry "$1" GSTACK_PREFIXED_SKILLS; then printf '%s' "$1"; return 0; fi
+  case "$1" in
+    gstack-*) [ -f "$GSTACK_DIR/${1#gstack-}/SKILL.md" ] && { printf '%s' "${1#gstack-}"; return 0; } ;;
+  esac
+  return 1
+}
+
+gs_opt_in() {  # $1 = gstack skill dir name; true when setup can add it (in a pack, not retired, not crew-only)
+  gs_in_registry "$1" GSTACK_RETIRED_SKILLS && return 1
+  gs_in_registry "$1" GSTACK_CREW_SKILLS && return 1
+  [ -n "$(gs_pack_of "$1")" ]
 }
 
 gs_git_writer() {  # $1 = gstack skill name; true when its instructions contain git/GitHub write commands
@@ -597,100 +656,180 @@ gs_asks() {  # $1 = gstack skill name; true when it can stop for a person
   grep -q 'AskUserQuestion' "$GSTACK_DIR/$1/SKILL.md" 2>/dev/null
 }
 
+gs_scan() {  # $1 = gstack skill dir name; prints its chain-safety scan word
+  if in_list "$1" "$GS_GUARDRAIL_SKILLS"; then printf 'guardrail'
+  elif gs_git_writer "$1"; then printf 'git writer'
+  elif gs_asks "$1"; then printf 'asks'
+  else printf 'quiet'; fi
+}
+
+gs_guard_hook() {  # true when gstack's always-on destructive-command check is registered for Claude Code
+  grep -q 'destructive-guard-hook' "$HOME/.claude/settings.json" 2>/dev/null
+}
+
 render_contract() {  # prints the snapshot for the installed gstack
-  local army="$GSTACK_DIR/review/sections/review-army.md" name desc scan retired
+  local army="$GSTACK_DIR/review/sections/review-army.md" name call desc retired renamed pair
   retired="$(gs_registry_list GSTACK_RETIRED_SKILLS)"
+  renamed="$(gs_registry_list GSTACK_RENAMED_SKILLS)"
   printf '# gstack hand-off contract — live snapshot\n\n'
   printf '<!-- GENERATED by cp-skills/install.sh (gstack contract sync). Do not edit by\n'
   printf '     hand: rerun ./install.sh from the cp-skills checkout to refresh. -->\n\n'
   printf 'verified_against: gstack %s\n\n' "$GSTACK_VER"
   printf 'This file is the authoritative list of what can be invoked. The hand-written\n'
   printf 'rosters and routing tables in the sibling prompt files are worked examples;\n'
-  printf 'when they disagree with this file, this file wins. Choose the invokable\n'
-  printf 'expert that best suits the work at hand, including experts that were added\n'
-  printf 'to gstack after those examples were written. Never name a skill listed\n'
-  printf 'under "Retired or not invokable".\n\n'
+  printf 'when they disagree with this file, this file wins. Every expert is in exactly\n'
+  printf 'one of three states:\n\n'
+  printf -- '- **Invokable** — registered on this machine. Recommend or chain it by the name\n'
+  printf '  in the table, including experts added after the examples were written.\n'
+  printf -- '- **Opt-in** — shipped with gstack but not installed here. Never chain it and\n'
+  printf '  never print it as a ready command; name it only with its enable command, and\n'
+  printf '  only when no invokable expert covers the need.\n'
+  printf -- '- **Retired or renamed** — never name it.\n\n'
 
   printf '## Invokable gstack experts\n\n'
   printf 'Chain-safety scan: `git writer` = its instructions contain commit, push,\n'
   printf 'stash, rebase, worktree or PR commands (the pipeline never chains it);\n'
   printf '`asks` = it can stop for a person unless the session kind is `spawned`;\n'
-  printf '`quiet` = neither. The scan is a floor: the "Chain safety" table in\n'
+  printf '`guardrail` = it constrains edits or commands, the user turns it on and off;\n'
+  printf '`quiet` = none of these. The scan is a floor: the "Chain safety" table in\n'
   printf 'gstack-experts.md decides what is chained.\n\n'
   printf '| Skill | What it does | Chain-safety scan |\n|---|---|---|\n'
   for name in $(gs_skill_dirs); do
-    gs_invokable "$name" || continue
+    call="$(gs_call_name "$name")" || continue
     desc="$(gs_frontmatter_desc "$GSTACK_DIR/$name/SKILL.md")"
-    scan="quiet"
-    gs_asks "$name" && scan="asks"
-    gs_git_writer "$name" && scan="git writer"
-    printf '| `/%s` | %s | %s |\n' "$name" "${desc:-—}" "$scan"
+    printf '| `/%s` | %s | %s |\n' "$call" "${desc:-—}" "$(gs_scan "$name")"
   done
 
-  printf '\n## Retired or not invokable\n\n'
-  printf 'Present in the gstack checkout or named by older prompts, but NOT registered\n'
-  printf 'as a skill on this machine. Do not recommend or chain any of them.\n\n'
+  printf '\n## Opt-in experts (shipped, not installed on this machine)\n\n'
+  printf 'Enable one without touching the saved packs, then rerun the cp-skills installer:\n'
+  printf '`~/.claude/skills/gstack/setup --add-include <skill>`. `--pack <name>` replaces\n'
+  printf 'the saved pack list. Installing is the user'"'"'s decision: print the command, never\n'
+  printf 'run it.\n\n'
+  printf '| Skill | Pack | What it does | Chain-safety scan |\n|---|---|---|---|\n'
+  for name in $(gs_skill_dirs); do
+    gs_invokable "$name" && continue
+    gs_opt_in "$name" || continue
+    desc="$(gs_frontmatter_desc "$GSTACK_DIR/$name/SKILL.md")"
+    printf '| %s | %s | %s | %s |\n' "$name" "$(gs_pack_of "$name")" "${desc:-—}" "$(gs_scan "$name")"
+  done
+
+  printf '\n## Retired or renamed\n\nDo not recommend or chain any of these names.\n\n'
   for name in $retired; do
-    case "$name" in
-      plan-eng-review) printf -- '- %s — retired by gstack; its methodology is the eng phase of `/autoplan`\n' "$name" ;;
-      investigate)     printf -- '- %s — retired by gstack; failures are handled inline (cause check, failing test, root-cause fix)\n' "$name" ;;
-      *)               printf -- '- %s — retired by gstack\n' "$name" ;;
+    case " $renamed " in
+      *" $name:"*)
+        pair="${renamed#*"$name":}"; pair="${pair%% *}"
+        printf -- '- %s — renamed to `%s`; the plain name may be a harness skill that does something else\n' "$name" "$pair" ;;
+      *)
+        case "$name" in
+          investigate) printf -- '- investigate — retired; failures are handled inline (cause check, failing test, root-cause fix)\n' ;;
+          cso)         printf -- '- cso — removed; a plain security audit of the change found more. Use `/review --security`\n' ;;
+          *)           printf -- '- %s — retired by gstack\n' "$name" ;;
+        esac ;;
     esac
+  done
+  for name in $(gs_registry_list GSTACK_PREFIXED_SKILLS); do
+    printf -- '- %s — invoked as `gstack-%s`; the plain name is a harness skill only the user may type\n' "$name" "$name"
   done
   for name in $(gs_skill_dirs); do
     gs_invokable "$name" && continue
-    in_list "$name" "$(printf '%s' "$retired" | tr ' ' ',')" && continue
-    printf -- '- %s — in the checkout but not registered on this machine (crew-only or disabled)\n' "$name"
+    gs_opt_in "$name" && continue
+    gs_in_registry "$name" GSTACK_RETIRED_SKILLS && continue
+    printf -- '- %s — crew-only or disabled on this machine\n' "$name"
   done
+
+  printf '\n## Guardrails on this machine\n\n'
+  if gs_guard_hook; then
+    printf 'gstack'"'"'s destructive-command check is registered for every Claude Code\n'
+    printf 'session, with or without `/careful`. It asks before a recursive delete of\n'
+    printf 'anything but scratch, a delete outside the session folder or through a\n'
+    printf 'variable that may be empty, a force-push, a hard reset, DROP/TRUNCATE, and\n'
+    printf 'cloud or cluster deletes; it denies a recursive delete of `/` or the home\n'
+    printf 'folder, a force-push to the default branch, and a disk wipe.\n\n'
+    printf 'The pipeline stays zero-prompt by not needing those commands: it removes\n'
+    printf 'files by name and then the empty folder, never recursively. An ask or a\n'
+    printf 'deny is the user'"'"'s decision: report it, never rephrase the command to get\n'
+    printf 'past it, never turn the check off.\n'
+  else
+    printf 'gstack'"'"'s destructive-command check is not registered here. The rules hold\n'
+    printf 'anyway: remove files by name, never recursively, and treat any denial as\n'
+    printf 'final.\n'
+  fi
 
   printf '\n## `/review` specialists\n\n'
   if [ -f "$army" ]; then
-    printf 'Specialist checklists installed: '
-    ls "$GSTACK_DIR/review/specialists"/*.md 2>/dev/null | sed 's|.*/||; s|\.md$||' | tr '\n' ' ' ; printf '\n'
-    [ -f "$GSTACK_DIR/review/design-checklist.md" ] && printf 'Design specialist: checklist-driven (`review/design-checklist.md`).\n'
+    printf 'Specialists: '
+    sed -n '/^export const FOCUSED_SPECIALISTS/,/\]/p' "$GSTACK_DIR/lib/review-precision.ts" 2>/dev/null \
+      | grep -oE "'[a-z-]+'" | tr -d "'" | tr '\n' ' ' | grep . \
+      || { ls "$GSTACK_DIR/review/specialists"/*.md 2>/dev/null | sed 's|.*/||; s|\.md$||' | tr '\n' ' '; printf '\n'; }
+    if grep -q 'Lean default (single-pass inline' "$army"; then
+      printf 'Default: one inline pass, no specialist subagents, at every diff size.\n'
+      printf 'Opt in: `--army` (alias `--deep`), `--all-specialists`, or `--<specialist>` per area.\n'
+    else
+      printf 'Default: specialists dispatched by scope and size.\n'
+    fi
     printf 'Force flags: %s\n' "$(grep -m1 -F '**Force flags:**' "$army" | sed 's/^\*\*Force flags:\*\*[[:space:]]*//' | cut -c1-160)"
-    printf 'Always-on threshold: %s\n' "$(grep -oE -m1 'every review with [0-9]+\+ changed lines' "$army" || echo 'not stated')"
-    printf 'Small-diff rule: %s\n' "$(grep -m1 -F '**If DIFF_LINES <' "$army" | sed 's/\*\*//g' | cut -d. -f1 | cut -c1-120 || echo 'not stated')"
-    printf 'Security (backend scope): %s\n' "$(grep -m1 -F '**Security**' "$army" | grep -oE 'DIFF_LINES > [0-9]+' || echo 'not stated')"
-    printf 'Simplification: %s (advisory only)\n' "$(grep -m1 -F '**Simplification**' "$army" | grep -oE 'DIFF_LINES > [0-9]+' || echo 'not installed')"
-    printf 'Red team: %s\n' "$(grep -m1 -F '**Activation:**' "$army" | sed 's/^\*\*Activation:\*\*[[:space:]]*//' || echo 'not stated')"
-    grep -q 'NEVER_GATE' "$army" && printf 'Adaptive gating: conditional specialists with 0 findings in 10+ dispatches are auto-gated off; NEVER_GATE specialists always run.\n'
-    grep -q 'on the base branch' "$GSTACK_DIR/review/SKILL.md" 2>/dev/null && printf 'Branch rule: exits with nothing to review when the checkout is on the base branch.\n'
-    grep -q 'git fetch origin' "$GSTACK_DIR/review/SKILL.md" 2>/dev/null && printf 'Git: fetches the base branch; never commits, pushes or opens a PR.\n'
+    printf 'Under opt-in, small diffs: %s\n' "$(grep -m1 -F '**If DIFF_LINES <' "$army" | sed 's/\*\*//g' | cut -d. -f1 | cut -c1-120 | grep . || echo 'not stated')"
+    printf 'Under opt-in, cross-cutting: %s\n' "$(grep -m1 -F '**Activation:**' "$army" | sed 's/^\*\*Activation:\*\*[[:space:]]*//' | grep . || echo 'not stated')"
+    grep -q 'NEVER_GATE' "$army" && printf 'Adaptive gating: conditional specialists with 0 findings in 10+ dispatches are auto-gated off; NEVER_GATE specialists always run; a force flag overrides.\n'
+    grep -q 'on the base branch' "$GSTACK_DIR/review/SKILL.md" 2>/dev/null && printf 'Branch rule: exits with nothing to review when there is no diff against the base branch.\n'
+    grep -qE 'git fetch (-q )?origin' "$GSTACK_DIR/review/SKILL.md" 2>/dev/null && printf 'Git: fetches the base branch; never commits, pushes or opens a PR.\n'
   else
     printf 'review-army section not found in this gstack — specialist mechanics unknown.\n'
   fi
 
   printf '\n## `/autoplan` phase order\n\n'
   tr '\n' ' ' < "$GSTACK_DIR/autoplan/SKILL.md" 2>/dev/null | grep -oE 'Phases MUST (execute|run) in strict order: [^.]*\.( Eng runs LAST[^.]*\.)?' | head -n 1 | grep . || printf 'not stated\n'
-  printf '\n\n## Plan-review scope gates\n\n'
-  for name in plan-design-review plan-ceo-review plan-devex-review autoplan; do
-    if ! gs_invokable "$name"; then printf -- '- `/%s`: NOT INVOKABLE\n' "$name"
-    elif grep -q '^## Scope gate' "$GSTACK_DIR/$name/SKILL.md"; then printf -- '- `/%s`: scope gate (auto-resolves when the target is named in args or in plan mode)\n' "$name"
-    elif grep -q 'Scope gate' "$GSTACK_DIR/$name/SKILL.md"; then printf -- '- `/%s`: no gate question — the plan under review is already the target\n' "$name"
-    else printf -- '- `/%s`: no scope gate\n' "$name"; fi
+  printf '\n## Plan-review scope gates\n\n'
+  for name in plan-eng-review plan-design-review plan-ceo-review plan-devex-review autoplan; do
+    [ -f "$GSTACK_DIR/$name/SKILL.md" ] || continue
+    if ! call="$(gs_call_name "$name")"; then printf -- '- %s: not installed here\n' "$name"
+    elif grep -qi 'scope gate (small-feature check)' "$GSTACK_DIR/$name/SKILL.md"; then printf -- '- `/%s`: small-feature check — an interactive session may ask for 3 or fewer low-risk files; skipped when spawned or with `--full`\n' "$call"
+    elif grep -qi '^#\{1,4\} .*scope gate' "$GSTACK_DIR/$name/SKILL.md"; then printf -- '- `/%s`: scope gate (resolves itself when the args name the plan file, or in plan mode)\n' "$call"
+    elif grep -qi 'scope gate' "$GSTACK_DIR/$name/SKILL.md"; then printf -- '- `/%s`: no gate question — the plan under review is already the target\n' "$call"
+    else printf -- '- `/%s`: no scope gate\n' "$call"; fi
   done
 
   printf '\n## Session kinds (how a chained gstack skill resolves its questions)\n\n'
   if [ -x "$GSTACK_DIR/bin/gstack-session-kind" ]; then
-    printf 'Read from the `gstack-skill-start` preamble only, never from prompt text.\n'
-    printf 'Prefix `GSTACK_SESSION_KIND=spawned` on that command: recommended options are\n'
-    printf 'taken, destructive ones never. `unattended` leaves consents and approval\n'
-    printf 'gates pending. `GSTACK_HEADLESS` / `CI` make a question BLOCK.\n'
+    printf 'Read from the `gstack-skill-start` output only, never from prompt text.\n'
+    printf '`spawned` takes recommended options and never destructive ones; `unattended`\n'
+    printf 'leaves consents and approval gates pending; `GSTACK_HEADLESS` / `CI` make a\n'
+    printf 'question BLOCK; `interactive` waits for a person.\n\n'
+    if [ -f "$GSTACK_DIR/bin/gstack-skill-load" ]; then
+      printf 'Loading a gstack skill through the Skill tool runs its start command by itself,\n'
+      printf 'before any instruction can prefix it, so the session is `interactive`. To chain\n'
+      printf 'one unattended, Read its SKILL.md instead, run its start command once as\n'
+      printf '`GSTACK_SESSION_KIND=spawned ~/.claude/skills/gstack/bin/gstack-skill-start …`,\n'
+      printf 'and continue only when the output shows `SESSION_KIND: spawned`.\n'
+    else
+      printf 'Prefix `GSTACK_SESSION_KIND=spawned` on the start command when chaining.\n'
+    fi
   else
     printf 'gstack-session-kind not found in this gstack — assume chained skills may ask.\n'
   fi
 
-  printf '\n## Roster check\n\nEvery gstack skill named in the hand-written prompts, verified invokable:\n\n'
-  local missing=0
+  printf '\n## Roster check\n\nEvery skill named in the hand-written prompts, checked against this machine:\n\n'
+  local missing=0 dir
   for name in $(gs_skill_names_in "$REPO"/code-*/prompts/gstack-experts.md "$REPO"/code-*/prompts/expert-lenses.md); do
     case "$name" in code-plan|code-execute|code-validation) continue ;; esac
-    if [ -f "$GSTACK_DIR/$name/SKILL.md" ] && gs_invokable "$name"; then printf -- '- `/%s` ✓\n' "$name"
-    elif [ ! -f "$GSTACK_DIR/$name/SKILL.md" ] && installed_anywhere "$name"; then printf -- '- `/%s` ✓ (not a gstack skill; installed separately)\n' "$name"
-    else printf -- '- `/%s` ✗ NOT INVOKABLE with this gstack — do not recommend it\n' "$name"; missing=$((missing+1)); fi
+    if dir="$(gs_dir_for "$name")" && [ "$(gs_call_name "$dir" || true)" = "$name" ]; then printf -- '- `/%s` ✓\n' "$name"
+    elif dir="$(gs_dir_for "$name")" && gs_opt_in "$dir"; then printf -- '- `/%s` ◦ opt-in (%s)\n' "$name" "$(gs_pack_of "$dir")"
+    elif ! gs_in_registry "$name" GSTACK_RETIRED_SKILLS && ! gs_in_registry "$name" GSTACK_PREFIXED_SKILLS \
+         && [ ! -f "$GSTACK_DIR/$name/SKILL.md" ] && installed_anywhere "$name"; then
+      printf -- '- `/%s` ✓ (not a gstack skill; installed separately)\n' "$name"
+    else printf -- '- `/%s` ✗ RETIRED OR UNKNOWN with this gstack — do not recommend it\n' "$name"; missing=$((missing+1)); fi
   done
-  [ "$missing" -eq 0 ] && printf '\nAll named skills are invokable.\n'
+  [ "$missing" -eq 0 ] && printf '\nNo retired or unknown skill is named.\n'
   return 0
+}
+
+gs_unrostered() {  # prints invokable or opt-in gstack skills the rosters of $1 never mention
+  local name call
+  for name in $(gs_skill_dirs); do
+    call="$(gs_call_name "$name")" || call="$name"
+    gs_invokable "$name" || gs_opt_in "$name" || continue
+    grep -qE "\`/$call\`" "$1"/prompts/gstack-experts.md "$1"/prompts/expert-lenses.md 2>/dev/null || printf '%s ' "$call"
+  done
 }
 
 bump_patch() {  # $1 = skill dir; bumps SKILL.md + plugin.json patch version; prints new version
@@ -710,23 +849,30 @@ if [ "$DO_GSTACK" = "1" ] && [ "$DO_SYNC" = "1" ] && [ "${#CONTRACT_SKILLS[@]}" 
     tmp_contract="$(mktemp)"
     sync_changes_before="${#CHANGES[@]}"
     render_contract > "$tmp_contract"
-    missing_n="$(grep -c 'NOT INVOKABLE with this gstack' "$tmp_contract" || true)"
+    missing_n="$(grep -c 'RETIRED OR UNKNOWN with this gstack' "$tmp_contract" || true)"
     if [ "$missing_n" -gt 0 ]; then
-      warn "✗ $missing_n skill(s) named in the hand-written prompts cannot be invoked with gstack $GSTACK_VER — recorded in the snapshot; update the prompts: $(grep 'NOT INVOKABLE with this gstack' "$tmp_contract" | grep -oE '/[a-z0-9-]+' | tr '\n' ' ')"
+      warn "✗ $missing_n skill(s) named in the hand-written prompts are retired or unknown in gstack $GSTACK_VER; update the prompts: $(grep 'RETIRED OR UNKNOWN with this gstack' "$tmp_contract" | grep -oE '/[a-z0-9-]+' | tr '\n' ' ')"
     else
-      ok "every gstack skill the rosters name is invokable"
+      ok "no roster names a retired or unknown gstack skill"
     fi
+    opt_in_n="$(sed -n '/^## Opt-in experts/,/^## Retired/p' "$tmp_contract" | grep -cE '^\| [a-z]' || true)"
+    [ "$opt_in_n" -gt 0 ] && note "$opt_in_n gstack expert(s) are opt-in and not installed — add one with: $GSTACK_DIR/setup --add-include <skill>"
     for name in $CHAIN_SAFE_SKILLS; do
-      if ! gs_invokable "$name"; then
-        warn "✗ chain-safe expert /$name is not invokable with gstack $GSTACK_VER — the skills will report it instead of chaining; update the Chain safety tables"
+      if [ ! -f "$GSTACK_DIR/$name/SKILL.md" ] || gs_in_registry "$name" GSTACK_RETIRED_SKILLS; then
+        warn "✗ chain-safe expert $name no longer exists in gstack $GSTACK_VER — update the Chain safety tables and CHAIN_SAFE_SKILLS"
       elif gs_git_writer "$name"; then
-        warn "✗ chain-safe expert /$name now contains git write commands in gstack $GSTACK_VER — re-verify it and move it to the human-run tier in the Chain safety tables"
+        warn "✗ chain-safe expert $name now contains git write commands in gstack $GSTACK_VER — re-verify it and move it to the human-run tier in the Chain safety tables"
       fi
     done
-    retired_named="$(grep -rnoE '(--skill=|→ |/)(plan-eng-review|investigate)\b' "$REPO"/code-*/SKILL.md 2>/dev/null | head -n 3 | tr '\n' ' ' || true)"
-    if [ -n "$retired_named" ] && ! gs_invokable plan-eng-review; then
-      warn "✗ a SKILL.md still routes to a retired gstack skill: $retired_named"
+    retired_pat="$(printf '%s %s' "$(gs_registry_list GSTACK_RETIRED_SKILLS)" "$(gs_registry_list GSTACK_PREFIXED_SKILLS)" | sed 's/^ *//; s/ *$//; s/  */|/g')"
+    if [ -n "$retired_pat" ]; then
+      retired_named="$(grep -rnoE "(--skill=|→ |[^a-z-]/)($retired_pat)([^a-z-]|\$)" "$REPO"/code-*/SKILL.md "$REPO"/code-*/agents/*.yaml 2>/dev/null | sed "s|$REPO/||" | head -n 3 | tr '\n' ' ' || true)"
+      [ -n "$retired_named" ] && warn "✗ a skill still routes to a retired or harness-owned name: $retired_named"
     fi
+    for skill in "${CONTRACT_SKILLS[@]}"; do
+      unrostered="$(gs_unrostered "$REPO/$skill")"
+      [ -n "$unrostered" ] && warn "$skill: gstack expert(s) missing from its roster: $unrostered"
+    done
     for skill in "${CONTRACT_SKILLS[@]}"; do
       src="$REPO/$skill"; dest="$src/$CONTRACT_FILE"; changed=0
       if [ -f "$dest" ] && cmp -s "$dest" "$tmp_contract"; then
@@ -736,7 +882,7 @@ if [ "$DO_GSTACK" = "1" ] && [ "$DO_SYNC" = "1" ] && [ "${#CONTRACT_SKILLS[@]}" 
         if [ "$DOCTOR" = "1" ]; then
           if [ -f "$dest" ]; then
             old_pin="$(sed -n 's/^verified_against: gstack //p' "$dest" | head -n 1)"
-            warn "$skill: contract drift — snapshot verified against gstack ${old_pin:-?}, installed is $GSTACK_VER ($(diff "$dest" "$tmp_contract" 2>/dev/null | grep -c '^[<>]' || echo '?') line(s) differ); an install run will re-sync and bump the patch version"
+            warn "$skill: contract drift — snapshot verified against gstack ${old_pin:-?}, installed is $GSTACK_VER ($({ diff "$dest" "$tmp_contract" 2>/dev/null || true; } | grep -c '^[<>]' || true) line(s) differ); an install run will re-sync and bump the patch version"
           else
             warn "$skill: no contract snapshot yet — an install run will write $CONTRACT_FILE"
           fi
@@ -745,19 +891,12 @@ if [ "$DO_GSTACK" = "1" ] && [ "$DO_SYNC" = "1" ] && [ "${#CONTRACT_SKILLS[@]}" 
           fixed "$skill: wrote $CONTRACT_FILE (verified against gstack $GSTACK_VER)"
         fi
       fi
-      # hand-written pins: "verified against gstack X" / "Verified against gstack X" / "verified X)"
-      stale="$(grep -rhoE '[Vv]erified against gstack [0-9][0-9.]*' "$src/SKILL.md" "$src"/prompts/*.md 2>/dev/null | sed 's/.*gstack //' | grep -vx "$GSTACK_VER" | sort -u | tr '\n' ' ' || true)"
+      # The hand-written rosters carry the version a person last checked them
+      # against. Never rewrite it here: a bumped pin would claim a review that
+      # did not happen.
+      stale="$(grep -rhoE '[Vv]erified against gstack [0-9][0-9.]*' "$src/SKILL.md" "$src"/prompts/*.md 2>/dev/null | sed 's/.*gstack //; s/\.$//' | grep -vxF "$GSTACK_VER" | sort -u | tr '\n' ' ' || true)"
       if [ -n "$stale" ]; then
-        if [ "$DOCTOR" = "1" ]; then
-          warn "$skill: stale pin(s) → ${stale}— an install run will bump them to $GSTACK_VER"
-        else
-          for f in "$src/SKILL.md" "$src"/prompts/*.md; do
-            [ "$f" = "$dest" ] && continue
-            sed -i.bak -E "s/([Vv]erified against gstack )[0-9][0-9.]*/\1$GSTACK_VER/g; s/(verified )[0-9][0-9.]+\)/\1$GSTACK_VER)/g" "$f" && rm -f "$f.bak"
-          done
-          fixed "$skill: bumped hand-written pins to gstack $GSTACK_VER"
-          changed=1
-        fi
+        warn "$skill: hand-written roster last verified against gstack ${stale}— installed is $GSTACK_VER; review the gstack CHANGELOG since then, update the rosters, then move the pin"
       fi
       if [ "$changed" = "1" ] && [ "$DOCTOR" = "0" ]; then
         old_v="$(skill_version "$src")"

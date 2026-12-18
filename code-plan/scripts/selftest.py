@@ -351,7 +351,7 @@ class RouteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ipath = Path(tmp) / "brief.txt"
             ipath.write_text(text, encoding="utf-8")
-            argv = ["route", "--instructions-file", str(ipath)]
+            argv = ["route", "--roster", "", "--instructions-file", str(ipath)]
             if experts is not None:
                 argv += ["--experts", experts]
             if json_out:
@@ -361,7 +361,7 @@ class RouteTests(unittest.TestCase):
     def _run_route_stdin(self, text, experts=None, json_out=True):
         """Run `route` reading from stdin (no --instructions-file)."""
         import io as _io
-        argv = ["route"]
+        argv = ["route", "--roster", ""]
         if experts is not None:
             argv += ["--experts", experts]
         if json_out:
@@ -387,7 +387,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(out.code, 0, out.stderr)
         payload = json.loads(out.stdout)
         self.assertEqual(payload["lenses"][0], "eng")
-        self.assertEqual(payload["recommended_skill"], "autoplan")
+        self.assertEqual(payload["recommended_skill"], "plan-eng-review")
 
     def test_cli_skill_routes_to_devex(self):
         out = self._run_route(
@@ -696,7 +696,7 @@ class RouteNewLensTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ipath = Path(tmp) / "brief.txt"
             ipath.write_text(text, encoding="utf-8")
-            argv = ["route", "--instructions-file", str(ipath), "--json"]
+            argv = ["route", "--roster", "", "--instructions-file", str(ipath), "--json"]
             if experts is not None:
                 argv += ["--experts", experts]
             out = io_capture(code_plan.main, argv)
@@ -723,15 +723,14 @@ class RouteNewLensTests(unittest.TestCase):
         payload = self._route(
             "deduplicate the copy-pasted retry logic into a shared helper")
         self.assertIn("reuse", payload["lenses"])
-        self.assertEqual(code_plan.LENS_SKILL["reuse"], "autoplan")
+        self.assertEqual(code_plan.LENS_SKILL["reuse"], "plan-eng-review")
 
     def test_three_lenses_in_one_family_get_the_eng_reviewer(self):
-        """eng + data + api share one reviewer: autoplan, which carries the
-        eng review since gstack 1.98 retired the standalone skill."""
+        """eng + data + api share one reviewer: the focused eng review."""
         payload = self._route(
             "add a paginated /api/v1/quotes endpoint backed by a new sqlite schema")
         self.assertEqual(len(payload["lenses"]), code_plan.MAX_LENSES)
-        self.assertEqual(payload["recommended_skill"], "autoplan")
+        self.assertEqual(payload["recommended_skill"], "plan-eng-review")
 
     def test_three_lenses_across_families_recommend_autoplan(self):
         payload = self._route(
@@ -742,14 +741,16 @@ class RouteNewLensTests(unittest.TestCase):
 
     def test_forced_three_lenses_follow_the_family_rule(self):
         one_family = self._route("x", experts="eng,data,api")
-        self.assertEqual(one_family["recommended_skill"], "autoplan")
+        self.assertEqual(one_family["recommended_skill"], "plan-eng-review")
         two_families = self._route("x", experts="eng,design,api")
         self.assertEqual(two_families["recommended_skill"], "autoplan")
 
     def test_retired_gstack_skills_are_never_recommended(self):
-        """gstack 1.98 retired /plan-eng-review and /investigate."""
-        self.assertNotIn("plan-eng-review", code_plan.LENS_SKILL.values())
-        self.assertNotIn("investigate", code_plan.LENS_SKILL.values())
+        """`investigate`, `verify` and `cso` left gstack; plain `ship` and
+        `verify` are harness skills that do something else."""
+        named = {s for s in code_plan.LENS_SKILL.values() if s}
+        named |= {code_plan.COMBINED_REVIEWER, code_plan.PRE_SKILL_CLARIFY}
+        self.assertFalse(named & {"investigate", "verify", "cso", "ship"})
 
     def test_bug_fix_plans_get_no_plan_reviewer(self):
         payload = self._route("the export job crashes with a timeout exception")
@@ -777,9 +778,85 @@ class RouteNewLensTests(unittest.TestCase):
             ipath = Path(tmp) / "brief.txt"
             ipath.write_text("**Open questions:**\n- ?\n", encoding="utf-8")
             out = io_capture(code_plan.main,
-                             ["route", "--instructions-file", str(ipath)])
+                             ["route", "--roster", "", "--instructions-file", str(ipath)])
         self.assertEqual(out.code, 0, out.stderr)
         self.assertIn("pre-skill: spec", out.stdout)
+
+
+class RosterTests(unittest.TestCase):
+    """`route` reads the installer's snapshot, so a reviewer gstack ships as
+    opt-in is never printed as a ready command on a machine without it."""
+
+    SNAPSHOT = (
+        "# snapshot\n\n## Invokable gstack experts\n\n"
+        "| Skill | What it does | Chain-safety scan |\n|---|---|---|\n"
+        "{invokable}"
+        "\n## Opt-in experts (shipped, not installed on this machine)\n\n"
+        "| Skill | Pack | What it does | Chain-safety scan |\n|---|---|---|---|\n"
+        "{opt_in}"
+        "\n## Retired or renamed\n\n- cso — removed\n")
+
+    def _route(self, text, invokable=(), opt_in=(), experts=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            brief = Path(tmp) / "brief.txt"
+            brief.write_text(text, encoding="utf-8")
+            snap = Path(tmp) / "gstack-contract.md"
+            snap.write_text(self.SNAPSHOT.format(
+                invokable="".join(f"| `/{n}` | x | asks |\n" for n in invokable),
+                opt_in="".join(f"| {n} | design | x | asks |\n" for n in opt_in),
+            ), encoding="utf-8")
+            argv = ["route", "--json", "--roster", str(snap),
+                    "--instructions-file", str(brief)]
+            if experts:
+                argv += ["--experts", experts]
+            out = io_capture(code_plan.main, argv)
+        self.assertEqual(out.code, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_installed_reviewer_is_recommended_as_is(self):
+        payload = self._route("x", invokable=["plan-design-review"], experts="design")
+        self.assertEqual(payload["recommended_skill"], "plan-design-review")
+        self.assertIsNone(payload["opt_in_skill"])
+
+    def test_opt_in_reviewer_falls_back_to_the_combined_review(self):
+        payload = self._route("x", invokable=["autoplan"],
+                              opt_in=["plan-design-review"], experts="design")
+        self.assertEqual(payload["recommended_skill"], "autoplan")
+        self.assertEqual(payload["opt_in_skill"], "plan-design-review")
+
+    def test_nothing_is_recommended_when_the_fallback_is_missing_too(self):
+        payload = self._route("x", opt_in=["plan-design-review", "autoplan"],
+                              experts="design")
+        self.assertIsNone(payload["recommended_skill"])
+        self.assertEqual(payload["opt_in_skill"], "plan-design-review")
+
+    def test_skill_outside_the_snapshot_is_left_alone(self):
+        payload = self._route("x", invokable=["autoplan"], experts="docs")
+        self.assertEqual(payload["recommended_skill"], "docs-refresh")
+
+    def test_opt_in_pre_skill_is_not_printed_as_ready(self):
+        brief = "**Objective:** add export.\n\n**Open questions:**\n- Which format?\n"
+        payload = self._route(brief, opt_in=["spec"])
+        self.assertTrue(payload["clarify"])
+        self.assertIsNone(payload["pre_skill"])
+        self.assertEqual(payload["opt_in_pre_skill"], "spec")
+        self.assertEqual(self._route(brief, invokable=["spec"])["pre_skill"], "spec")
+
+    def test_retired_names_never_enter_the_roster(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = Path(tmp) / "c.md"
+            snap.write_text(self.SNAPSHOT.format(
+                invokable="| `/review` | x | asks |\n", opt_in=""), encoding="utf-8")
+            self.assertEqual(code_plan.load_roster(str(snap)), {"review": "invokable"})
+
+    def test_missing_snapshot_keeps_the_ideal_reviewer(self):
+        self.assertEqual(code_plan.load_roster("/nonexistent/contract.md"), {})
+        self.assertEqual(code_plan.resolve_reviewer("plan-design-review", {}),
+                         ("plan-design-review", None))
+
+    def test_shipped_snapshot_parses(self):
+        path = Path(code_plan.__file__).resolve().parent.parent / "prompts" / "gstack-contract.md"
+        self.assertIn("review", code_plan.load_roster(str(path)))
 
 
 class KnowledgeTests(unittest.TestCase):
@@ -980,6 +1057,34 @@ class SkillContractTests(unittest.TestCase):
         self.assertIn("knowledge", text)
         self.assertIn("--knowledge-file", text)
         self.assertIn("pre_skill", text)
+
+    def _doc(self, *parts):
+        return self.SKILL_DIR.joinpath(*parts).read_text(encoding="utf-8")
+
+    def _prompt_docs(self):
+        docs = [self.SKILL_DIR / "SKILL.md"]
+        docs += sorted((self.SKILL_DIR / "agents").glob("*.yaml"))
+        docs += [p for p in sorted((self.SKILL_DIR / "prompts").glob("*.md"))
+                 if p.name != "gstack-contract.md"]
+        return docs
+
+    def test_no_document_tells_the_agent_to_delete_recursively(self):
+        """gstack's always-on destructive-command check asks a person before a
+        recursive delete, which stalls an unattended run."""
+        for doc in self._prompt_docs():
+            self.assertNotRegex(doc.read_text(encoding="utf-8"),
+                                r"(?<!git )\brm\s+-[a-zA-Z]*[rR]", doc.name)
+
+    def test_cleanup_deletes_named_files_then_the_empty_folder(self):
+        text = self._doc("SKILL.md")
+        self.assertIn('rm -f "${TMP:?}/', text)
+        self.assertIn('rmdir "$TMP"', text)
+
+    def test_retired_and_harness_owned_names_are_never_routed_to(self):
+        for doc in self._prompt_docs():
+            hits = re.findall(r"`/(?:cso|verify|ship|investigate|connect-chrome)\b",
+                              doc.read_text(encoding="utf-8"))
+            self.assertEqual(hits, [], doc.name)
 
     def test_versions_in_lockstep(self):
         skill_text = (self.SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")

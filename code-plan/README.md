@@ -68,9 +68,13 @@ plan-authoring prompt:
   three of fifteen lenses distilled from gstack's expert skills (`eng`,
   `design`, `security`, `qa`, `devex`, `product`, `investigate`, `docs`,
   `perf`, `ios`, `data`, `api`, `ai`, `ops`, `reuse`) and the follow-up review to
-  recommend (`autoplan` for engineering-shaped plans, a design / DX / CEO
-  plan review when that lens leads, none for bug-fix and test-led plans). A brief
-  that still carries open questions gets a `before executing: /spec` line.
+  recommend (`plan-eng-review` for engineering-shaped plans, `autoplan` when
+  the lenses span review families, a design / DX / CEO plan review when that
+  lens leads, none for bug-fix and test-led plans). It checks the live roster:
+  when the best reviewer is one of gstack's opt-in skills and is not
+  installed, it recommends the installed stand-in and prints how to enable the
+  better one. A brief that still carries open questions gets a `before
+  executing:` line.
   `--experts=<list|none>` overrides.
 - **Deep discovery, calibrated to effort**: before writing a step, the planner
   runs a discovery loop (seed → locate → trace callers, callees and data →

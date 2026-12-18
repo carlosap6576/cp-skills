@@ -1,6 +1,6 @@
 ---
 name: code-plan
-version: "1.18.2"
+version: "1.19.1"
 description: "Turn a rough request into a precise, step-by-step implementation plan .md, fully autonomously (no questions, no pauses, no git). Rewrites the request into a clean brief, learns the project (verify commands, CLAUDE.md/DESIGN.md, decision records, gstack learnings), applies up to three gstack expert lenses (eng, design, security, qa, devex, product, investigate, docs, perf, ios, data, api, ai, ops, reuse), runs a saturation-driven codebase discovery, and writes junior-followable steps with executable Verify lines for /code-execute and /code-validation. Saves to a git-ignored .plan/ folder (or -p <dir>) and writes .plan/.signals/<plan>.plan.json. Use when: plan this, write an implementation plan, code-plan."
 argument-hint: 'code-plan -d "add a CSV export button" [-p <dir>] [--experts=eng,data] [--effort=max] [--skill=execute]'
 allowed-tools: Bash, Read, Write, Glob, Grep, Agent, Skill
@@ -216,7 +216,7 @@ you may adjust it by at most one lens.
      2>"$TMP/route.err" || true)"
    ```
    Empty or failed output → `{"lenses": [], "recommended_skill": null,
-   "pre_skill": null}`, one line, continue.
+   "pre_skill": null, "clarify": false}`, one line, continue.
 2. `lenses` is the **BASELINE**. The fifteen lens ids are `eng`, `design`,
    `security`, `qa`, `devex`, `product`, `investigate`, `docs`, `perf`, `ios`,
    `data`, `api`, `ai`, `ops`, `reuse`. You may add or drop **at most one**,
@@ -224,18 +224,21 @@ you may adjust it by at most one lens.
    legitimate reason: a `DESIGN.md` argues for `design`, a migration pitfall
    for `data`). Never replace the whole set; never exceed 3.
 3. `recommended_skill` is the plan-tier reviewer for the optional
-   `review first:` line: `autoplan` for engineering-shaped plans and for
-   three lenses spanning two review families, a design / DX / CEO plan review
-   when that lens leads, `null` for bug-fix and test-led plans (they go
-   straight to execution). Check it against the live roster in
-   `$SKILL_DIR/prompts/gstack-contract.md`: never name a skill it marks
-   retired or not invokable, and prefer a better-suited invokable expert when
-   one exists.
-4. `pre_skill` is non-null (`spec`) when the brief carries an **Open
-   questions** section or a trailing `NOTE:`. Still write the plan under
-   stated assumptions (each in Context) and print the `before executing:`
-   line. An unvalidated idea ("should we build", no named user) names
-   `/office-hours` instead.
+   `review first:` line: `plan-eng-review` for engineering-shaped plans,
+   `autoplan` for three lenses spanning two review families, a design / DX /
+   CEO plan review when that lens leads, `null` for bug-fix and test-led plans
+   (they go straight to execution). The router already checked it against the
+   live roster in `$SKILL_DIR/prompts/gstack-contract.md`: when the best
+   reviewer is opt-in and not installed, `recommended_skill` is its installed
+   stand-in and `opt_in_skill` names the better one. Read the snapshot
+   yourself before the report, prefer a better-suited invokable expert when
+   one exists, and never name a retired skill.
+4. `clarify` is true when the brief carries an **Open questions** section or a
+   trailing `NOTE:`. `pre_skill` then names the pre-planning skill (`spec`)
+   when it is installed; otherwise it is `null` and `opt_in_pre_skill` holds
+   the name. Still write the plan under stated assumptions (each in Context)
+   and print the `before executing:` line. An unvalidated idea ("should we
+   build", no named user) names `/office-hours` instead.
 5. **Lens content**: `Read "$SKILL_DIR/prompts/expert-lenses.md"`, compose the
    selected sections verbatim (heading, "Select when", bullets, "Follow-up"),
    each under a `Selected because: <one line>` header, and `Write` them to
@@ -303,7 +306,9 @@ Plan written to {PLAN_FILE}{ · default .plan folder, git-ignored}
 effort: {EFFORT} ({flag|harness|default}) · discovery: {F} files read · {S} searches · {saturated|capped at R rounds}
 {one-sentence summary of what the plan covers}
 before executing: /{PRE_SKILL} — {one-line why}        ← ONLY when the router set pre_skill
+before executing: settle the {n} open question(s) in the plan's Context   ← ONLY when clarify is true and pre_skill is null
 review first (optional): /{RECOMMENDED} — {one-line why}   ← ONLY when a plan-tier reviewer fits
+  better fit, not installed: {OPT_IN_SKILL} — ~/.claude/skills/gstack/setup --add-include {OPT_IN_SKILL}   ← ONLY when the router set opt_in_skill
 next: /code-execute -p {PLAN_FILE}                     ← ONLY when --skill was NOT given
 ↪ handing off to /{SKILL}                              ← ONLY when --skill was given
 ```
@@ -324,7 +329,16 @@ Both halves run on EVERY exit path, including the STOPs.
 "$CODE_PLAN_PYTHON" "$SKILL_DIR/scripts/code_plan.py" signal \
   --plan "$PLAN_FILE" --status success \
   --detail "plan written: {N} steps, tag {PROJECT_TAG}"
-rm -rf "$TMP"
+rm -f "${TMP:?}/raw.txt" \
+  "${TMP:?}/enhance-prompt.md" \
+  "${TMP:?}/enhance.err" \
+  "${TMP:?}/enhanced.txt" \
+  "${TMP:?}/knowledge.md" \
+  "${TMP:?}/knowledge.err" \
+  "${TMP:?}/route.err" \
+  "${TMP:?}/lenses.md" \
+  "${TMP:?}/rendered-prompt.md"
+rmdir "$TMP"
 ```
 
 - `--status success` ONLY when the plan file was written (Step 7 finished).
@@ -334,40 +348,48 @@ rm -rf "$TMP"
   atomically, even when the plan itself was saved elsewhere. Do not relay the
   path. A `WARN:` on stderr → relay it in one line and continue. Never write a
   signal file by hand: the claim must be a consequence of the act.
-- `rm -rf "$TMP"` always: the prose, the knowledge block and the rendered
-  prompt must not leak into another invocation.
+- The cleanup always runs: the prose, the knowledge block and the rendered
+  prompt must not leak into another invocation. It deletes the named files,
+  then the empty folder; add any other file this run wrote there. Keep that
+  shape: a recursive delete makes gstack's always-on destructive-command check
+  ask, and a question stalls an unattended run. Shell variables do not survive
+  between tool calls, so set `TMP` again to the path `mktemp` printed.
 
 ## Step 10 — Chain the follow-up skill (ONLY with `--skill`/`-s`)
 
 1. Resolve the name: strip a leading `/`, then apply the alias map —
    `execute|run|implement → code-execute`,
-   `eng|engineering|all|auto|review → autoplan`,
-   `design|ui|ux → plan-design-review`, `devex|dx → plan-devex-review`,
-   `ceo|product → plan-ceo-review`, `second-opinion|outside → codex`,
-   `diagram → diagram`.
-2. Check the tier:
+   `eng|engineering|architecture → plan-eng-review`,
+   `all|auto|review → autoplan`, `design|ui|ux → plan-design-review`,
+   `devex|dx → plan-devex-review`, `ceo|product → plan-ceo-review`,
+   `second-opinion|outside → codex`, `diagram → diagram`.
+2. Check the live snapshot first, then the tier. The first rule that matches
+   decides:
+   - `code-plan` → refuse in one line.
+   - **Not installed** (the snapshot lists it as opt-in) → do NOT invoke and
+     do not install it. Print `not installed: /<skill> — enable it with
+     ~/.claude/skills/gstack/setup --add-include <skill>`; for a design or DX
+     review add that `/autoplan` runs the same phase. A retired or unknown
+     name → one line, not invoked.
    - **Chain-safe**: `code-execute` → invoke it with `args` = `-p
      {PLAN_FILE}` (add `--skill=validate` to its args when the user wrote
      `--skill=execute+validate` or `--skill=pipeline`, which runs the whole
      pipeline).
-   - **Explicit-only** (plan reviews: `autoplan`, `plan-ceo-review`,
-     `plan-design-review`, `plan-devex-review`, `codex`, `diagram`,
-     `docs-refresh`): invoke it only because the user named it, after one
-     line stating that plan reviews are interactive by design and edit the
-     plan in place. `args` = `The review target is the implementation plan at
-     {PLAN_FILE} (read it directly; do not review the branch diff). Scope
-     gate answer: a plan/design doc.` When its `gstack-skill-start` preamble
-     runs, prefix `GSTACK_SESSION_KIND=spawned` so its questions take the
-     recommended option; `autoplan --ceo-only` is the one mode that asks
-     nothing.
-   - **Human-run**: `spec` and `office-hours` (they interview a person;
-     `spec` also files an issue and spawns a worktree), and any skill the
-     snapshot flags as a git writer → do NOT invoke. Print `run yourself:
-     /<skill> — <why>`.
-   - `code-plan` → refuse in one line. A name the snapshot marks retired
-     (the standalone eng plan review, the debugging skill) → say so in one
-     line and name `/autoplan` or nothing. Unknown names → one line, not
-     invoked.
+   - **Explicit-only** (plan reviews and helpers: `plan-eng-review`,
+     `autoplan`, `plan-ceo-review`, `plan-design-review`,
+     `plan-devex-review`, `codex`, `diagram`, `docs-refresh`): invoke it only
+     because the user named it, after one line stating that plan reviews are
+     interactive by design and edit the plan in place. `args` = `The review
+     target is the implementation plan at {PLAN_FILE} (read it directly; do
+     not review the branch diff). Scope gate answer: a plan/design doc.`
+     Naming the file is what resolves `plan-eng-review`'s scope gate. A gstack
+     review loaded through the Skill tool runs `interactive`, so it asks the
+     person who named it; that is the intended behavior here. `autoplan
+     --ceo-only` is the one mode that asks nothing.
+   - **Human-run**: everything else, including `spec` and `office-hours`
+     (they interview a person; `spec` also files an issue and spawns a
+     worktree) and any skill the snapshot flags as a git writer → do NOT
+     invoke. Print `run yourself: /<skill> — <why>`.
 3. Invoke with the `Skill` tool, never by printing the slash command.
 
 Rules:
@@ -391,6 +413,7 @@ Rules:
 | Plan saved to `.plan/` but the prose named a folder | Only `-p` changes the destination | Re-run with `-p <dir>`. |
 | Plan feels thin | Low effort level | Re-run with `--effort=max`. |
 | `route` exits 2: unknown expert lens | `--experts` named an unknown id | Use an id from the error line. |
-| `before executing: /spec` printed | The brief carries Open questions or a NOTE: | Resolve them before `/code-execute`; the executor decides for you otherwise. |
+| `before executing:` printed | The brief carries Open questions or a NOTE: | Resolve them before `/code-execute`; the executor decides for you otherwise. |
+| `not installed: /<skill>` or `better fit, not installed:` printed | gstack ships that expert as opt-in and this machine does not have it | Run the printed enable command, then the cp-skills installer. |
 | `run yourself: /<skill>` printed instead of chaining | The skill needs a person or writes git | Run it yourself. |
 | `WARN: could not write pipeline signal` | `.plan/.signals/` unwritable | Fix permissions; the plan itself is unaffected. |
